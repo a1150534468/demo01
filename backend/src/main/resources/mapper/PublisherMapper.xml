@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.demo.salesstat.mapper.PublisherMapper">
+
+    <!-- 模糊搜索发布人（最多 20 条） -->
+    <select id="searchByName" resultType="com.demo.salesstat.model.vo.PublisherSimpleVO">
+        SELECT id, real_name AS realName
+        FROM `user`
+        WHERE real_name LIKE CONCAT('%', #{keyword}, '%')
+          AND status = 1
+        LIMIT 20
+    </select>
+
+    <!-- 查询发布人月度趋势数据 -->
+    <select id="queryMonthlyTrend" resultType="com.demo.salesstat.model.entity.MonthlyStatRow">
+        SELECT
+            m.publisher_id  AS publisherId,
+            u.real_name     AS realName,
+            m.stat_month    AS statMonth,
+            m.total_amount  AS totalAmount
+        FROM monthly_publisher_stat m
+        JOIN `user` u ON m.publisher_id = u.id
+        WHERE m.publisher_id IN
+            <foreach collection="publisherIds" item="id" open="(" separator="," close=")">
+                #{id}
+            </foreach>
+          AND m.stat_month >= #{startMonth}
+          AND m.stat_month &lt;= #{endMonth}
+        ORDER BY m.publisher_id, m.stat_month
+    </select>
+
+    <!-- 查询 Top N 发布人月度趋势（按总销售额排序） -->
+    <select id="queryTopPublishersTrend" resultType="com.demo.salesstat.model.entity.MonthlyStatRow">
+        SELECT
+            m.publisher_id  AS publisherId,
+            u.real_name     AS realName,
+            m.stat_month    AS statMonth,
+            m.total_amount  AS totalAmount
+        FROM monthly_publisher_stat m
+        JOIN `user` u ON m.publisher_id = u.id
+        WHERE m.stat_month >= #{startMonth}
+          AND m.stat_month &lt;= #{endMonth}
+        ORDER BY m.publisher_id, m.stat_month
+    </select>
+
+</mapper>

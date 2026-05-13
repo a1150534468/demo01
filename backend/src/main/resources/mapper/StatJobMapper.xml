@@ -1,0 +1,111 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.demo.salesstat.mapper.StatJobMapper">
+
+    <!--
+        日统计：统计指定日期的正常订单，UPSERT 到 daily_sales_stat
+        正常订单条件：
+            order_status = 'NORMAL'
+            AND pay_status = 'PAID'
+            AND (refund_status IS NULL OR refund_status = '')
+        统计口径：以 order_time（下单时间）所属日期为准
+    -->
+    <insert id="upsertDailyStat">
+        INSERT INTO daily_sales_stat (id, stat_date, base_id, publisher_id, order_count, total_amount)
+        SELECT
+            UUID_SHORT()            AS id,
+            DATE(o.order_time)      AS stat_date,
+            o.base_id               AS base_id,
+            b.publisher_id          AS publisher_id,
+            COUNT(o.id)             AS order_count,
+            SUM(o.total_amount)     AS total_amount
+        FROM order_info o
+        JOIN base_info b ON o.base_id = b.id
+        WHERE DATE(o.order_time) = #{statDate}
+          AND o.order_status  = 'NORMAL'
+          AND o.pay_status    = 'PAID'
+          AND (o.refund_status IS NULL OR o.refund_status = '')
+        GROUP BY DATE(o.order_time), o.base_id, b.publisher_id
+        ON DUPLICATE KEY UPDATE
+            order_count  = VALUES(order_count),
+            total_amount = VALUES(total_amount),
+            updated_at   = NOW()
+    </insert>
+
+    <!--
+        月统计：从 daily_sales_stat 按发布人 + 月份聚合，UPSERT 到 monthly_publisher_stat
+        在每日任务完成后执行，保持月表数据与日表一致
+    -->
+    <insert id="upsertMonthlyPublisherStat">
+        INSERT INTO monthly_publisher_stat (id, stat_month, publisher_id, order_count, total_amount)
+        SELECT
+            UUID_SHORT()                            AS id,
+            DATE_FORMAT(stat_date, '%Y-%m')         AS stat_month,
+            publisher_id,
+            SUM(order_count)                AS order_count,
+            SUM(total_amount)               AS total_amount
+        FROM daily_sales_stat
+        WHERE DATE_FORMAT(stat_date, '%Y-%m') = #{statMonth}
+        GROUP BY DATE_FORMAT(stat_date, '%Y-%m'), publisher_id
+        ON DUPLICATE KEY UPDATE
+            order_count  = VALUES(order_count),
+            total_amount = VALUES(total_amount),
+            updated_at   = NOW()
+    </insert>
+
+    <!--
+        年度统计：从 daily_sales_stat 按 base_id + 年份聚合，UPSERT 到 yearly_sales_stat
+        在每日任务完成后执行，保持年度数据与日表一致
+    -->
+    <insert id="upsertYearlySalesStat">
+        INSERT INTO yearly_sales_stat (id, stat_year, base_id, order_count, total_amount)
+        SELECT
+            UUID_SHORT()                            AS id,
+            YEAR(stat_date)                         AS stat_year,
+            base_id,
+            SUM(order_count)                AS order_count,
+            SUM(total_amount)               AS total_amount
+        FROM daily_sales_stat
+        WHERE YEAR(stat_date) = #{statYear}
+        GROUP BY YEAR(stat_date), base_id
+        ON DUPLICATE KEY UPDATE
+            order_count  = VALUES(order_count),
+            total_amount = VALUES(total_amount),
+            updated_at   = NOW()
+    </insert>
+
+    <!--
+        增量刷新：获取队列表中未处理记录（id + stat_date），最多 1000 条
+    -->
+    <select id="fetchUnprocessed" resultType="map">
+        SELECT id, stat_date
+        FROM stat_refresh_queue
+        WHERE processed = 0
+        ORDER BY id
+        LIMIT 1000
+    </select>
+
+    <!--
+        增量刷新：将指定 ID 的记录标记为已处理
+    -->
+    <update id="markAsProcessed">
+        UPDATE stat_refresh_queue
+        SET processed   = 1,
+            processed_at = NOW()
+        WHERE id IN
+        <foreach item="id" collection="ids" open="(" separator="," close=")">
+            #{id}
+        </foreach>
+    </update>
+
+    <!--
+        增量刷新：清理已处理超过指定天数的记录
+    -->
+    <delete id="cleanOldProcessed">
+        DELETE FROM stat_refresh_queue
+        WHERE processed = 1
+          AND processed_at &lt; DATE_SUB(NOW(), INTERVAL #{days} DAY)
+    </delete>
+
+</mapper>

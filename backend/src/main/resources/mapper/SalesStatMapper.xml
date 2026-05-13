@@ -1,0 +1,128 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.demo.salesstat.mapper.SalesStatMapper">
+
+    <!--
+        月度销售量 Top100
+        查询来源：daily_sales_stat（不碰原始订单表）
+        排序依据：当月正常订单数 DESC
+    -->
+    <select id="queryTop100" resultType="com.demo.salesstat.model.vo.Top100VO">
+        SELECT
+            b.id            AS baseId,
+            b.brand         AS brand,
+            b.model         AS model,
+            b.description   AS description,
+            SUM(d.order_count)  AS monthlyOrderCount,
+            SUM(d.total_amount) AS monthlyTotalAmount
+        FROM daily_sales_stat d
+        JOIN base_info b ON d.base_id = b.id
+        WHERE d.stat_date >= #{startDate}
+          AND d.stat_date &lt;= #{endDate}
+        GROUP BY d.base_id, b.id, b.brand, b.model, b.description
+        ORDER BY monthlyOrderCount DESC
+        LIMIT 100
+    </select>
+
+    <!--
+        KPI 聚合指标
+        优化前：3 次 daily_sales_stat 全表扫描（2 个子查询各扫一次 + 主查询扫一次）
+        优化后：用 CTE 合并为 1 次扫描：
+          1. 先用覆盖索引找出 Top100 base_id 列表
+          2. 主查询对该月全部数据 + Top100 数据各做一次 SUM
+        idx_cover_stat_date 覆盖了 stat_date + base_id + order_count + total_amount，
+        整个查询无需回表（Using index condition）。
+    -->
+    <select id="queryKpi" resultType="com.demo.salesstat.model.vo.KpiVO">
+        WITH top_bases AS (
+            SELECT base_id
+            FROM daily_sales_stat
+            WHERE stat_date BETWEEN #{startDate} AND #{endDate}
+            GROUP BY base_id
+            ORDER BY SUM(order_count) DESC
+            LIMIT 100
+        )
+        SELECT
+            SUM(d.order_count)  AS totalOrders,
+            SUM(d.total_amount) AS totalAmount,
+            IFNULL(SUM(CASE WHEN d.base_id IN (SELECT base_id FROM top_bases)
+                            THEN d.order_count  ELSE 0 END), 0) AS top100Orders,
+            IFNULL(SUM(CASE WHEN d.base_id IN (SELECT base_id FROM top_bases)
+                            THEN d.total_amount ELSE 0 END), 0) AS top100Amount
+        FROM daily_sales_stat d
+        WHERE d.stat_date BETWEEN #{startDate} AND #{endDate}
+    </select>
+
+    <!--
+        年度销售量 Top100
+        使用年度汇总表，避免扫描 365 天的每日数据
+    -->
+    <select id="queryTop100Yearly" resultType="com.demo.salesstat.model.vo.Top100VO">
+        SELECT
+            b.id            AS baseId,
+            b.brand         AS brand,
+            b.model         AS model,
+            b.description   AS description,
+            y.order_count   AS monthlyOrderCount,
+            y.total_amount  AS monthlyTotalAmount
+        FROM yearly_sales_stat y
+        JOIN base_info b ON y.base_id = b.id
+        WHERE y.stat_year = #{statYear}
+        ORDER BY y.order_count DESC
+        LIMIT 100
+    </select>
+
+    <!--
+        KPI 聚合指标（年度）
+        使用年度汇总表
+    -->
+    <select id="queryKpiYearly" resultType="com.demo.salesstat.model.vo.KpiVO">
+        WITH top_bases AS (
+            SELECT base_id
+            FROM yearly_sales_stat
+            WHERE stat_year = #{statYear}
+            ORDER BY order_count DESC
+            LIMIT 100
+        )
+        SELECT
+            SUM(y.order_count)  AS totalOrders,
+            SUM(y.total_amount) AS totalAmount,
+            IFNULL(SUM(CASE WHEN y.base_id IN (SELECT base_id FROM top_bases)
+                            THEN y.order_count  ELSE 0 END), 0) AS top100Orders,
+            IFNULL(SUM(CASE WHEN y.base_id IN (SELECT base_id FROM top_bases)
+                            THEN y.total_amount ELSE 0 END), 0) AS top100Amount
+        FROM yearly_sales_stat y
+        WHERE y.stat_year = #{statYear}
+    </select>
+
+    <!--
+        品牌统计（年度）
+        使用年度汇总表
+    -->
+    <select id="queryBrandStatYearly" resultType="com.demo.salesstat.model.vo.BrandStatVO">
+        SELECT
+            b.brand             AS brand,
+            SUM(y.order_count)  AS orderCount,
+            SUM(y.total_amount) AS totalAmount
+        FROM yearly_sales_stat y
+        JOIN base_info b ON y.base_id = b.id
+        WHERE y.stat_year = #{statYear}
+        GROUP BY b.brand
+        ORDER BY orderCount DESC
+    </select>
+
+    <select id="queryBrandStat" resultType="com.demo.salesstat.model.vo.BrandStatVO">
+        SELECT
+            b.brand             AS brand,
+            SUM(d.order_count)  AS orderCount,
+            SUM(d.total_amount) AS totalAmount
+        FROM daily_sales_stat d
+        JOIN base_info b ON d.base_id = b.id
+        WHERE d.stat_date >= #{startDate}
+          AND d.stat_date &lt;= #{endDate}
+        GROUP BY b.brand
+        ORDER BY orderCount DESC
+    </select>
+
+</mapper>
